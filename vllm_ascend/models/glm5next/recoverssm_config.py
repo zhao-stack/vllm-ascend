@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from vllm_ascend.distributed.kv_transfer.utils.utils import uses_ascend_store
+from vllm_ascend.utils import vllm_version_is
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
@@ -28,15 +29,16 @@ def validate_glm_recoverssm(vllm_config: VllmConfig) -> None:
     # TODO: FP16 KV cache with RecoverSSM has not been validated.
     if vllm_config.mamba_config.enable_stochastic_rounding:
         raise ValueError("GLM RecoverSSM does not support stochastic rounding")
-    # AscendStore hybrid caches use aligned Mamba pages even when local prefix
-    # caching is disabled on Decode.
-    expected_cache_mode = (
-        "align" if cache.enable_prefix_caching or uses_ascend_store(vllm_config.kv_transfer_config) else "none"
-    )
-    if cache.mamba_cache_mode != expected_cache_mode:
-        raise ValueError(
-            f"GLM RecoverSSM requires Mamba cache mode {expected_cache_mode} with this prefix caching setting"
+    if vllm_version_is("0.33.0"):
+        # AscendStore hybrid caches use aligned Mamba pages even when local prefix
+        # caching is disabled on Decode.
+        expected_cache_mode = (
+            "align" if cache.enable_prefix_caching or uses_ascend_store(vllm_config.kv_transfer_config) else "none"
         )
+        if cache.mamba_cache_mode != expected_cache_mode:
+            raise ValueError(
+                f"GLM RecoverSSM requires Mamba cache mode {expected_cache_mode} with this prefix caching setting"
+            )
     parallel = vllm_config.parallel_config
     if parallel.pipeline_parallel_size != 1:
         raise ValueError("GLM RecoverSSM currently requires PP=1")
