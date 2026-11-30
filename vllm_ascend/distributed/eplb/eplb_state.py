@@ -62,7 +62,7 @@ def _configured_upstream_policy(name: str, policy: AbstractEplbPolicy | None) ->
     if policy is None or name in policies:
         yield
         return
-    policies[name] = policy
+    policies[name] = policy if vllm_version_is("0.33.0") else lambda: policy
     try:
         yield
     finally:
@@ -329,10 +329,10 @@ class AscendEplbState(_eplb_state.EplbState):
         device: torch.device,
         policy: AbstractEplbPolicy | None = None,
     ) -> None:
-        super().__init__(parallel_config, device)
         if policy is None and parallel_config.eplb_config.policy == "default":
             policy = AscendDefaultEplbPolicy()
         self._configured_policy = policy
+        super().__init__(parallel_config, device)
         if policy is not None:
             self.policy = policy
         self.static_mode = False
@@ -391,6 +391,11 @@ class AscendEplbState(_eplb_state.EplbState):
             communicator=None,  # type: ignore[arg-type]
             num_unpadded_tokens_tensors=unpadded,
         )
+
+    def create_policy(self) -> AbstractEplbPolicy:
+        if self._configured_policy is not None:
+            return self._configured_policy
+        return super().create_policy()
 
     @property
     def uses_custom_load_stats(self) -> bool:
