@@ -1,25 +1,61 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM Ascend project
 
+from __future__ import annotations
+
+from collections.abc import Callable
+from functools import partial
+from typing import TYPE_CHECKING
+
 import torch
 from vllm.distributed.eplb.policy import AbstractEplbPolicy, DefaultEplbPolicy
 
 from vllm_ascend.ascend_config import StairConfig
 from vllm_ascend.distributed.eplb.policy.stair import StairEplbPolicy
+from vllm_ascend.utils import vllm_version_is
+
+if TYPE_CHECKING:
+    from vllm.distributed.eplb.policy import EplbStats
 
 
 class AscendDefaultEplbPolicy(DefaultEplbPolicy):
     """Default EPLB policy that preserves the placement of zero-load layers."""
 
-    @classmethod
-    def rebalance_experts(
-        cls,
+    if vllm_version_is("0.34.0"):
+
+        @classmethod
+        def rebalance_experts(
+            cls,
+            weight: torch.Tensor,
+            num_replicas: int,
+            num_groups: int,
+            num_nodes: int,
+            num_ranks: int,
+            old_global_expert_indices: torch.Tensor | None = None,
+        ) -> torch.Tensor:
+            rebalance = partial(super().rebalance_experts, weight, num_replicas, num_groups, num_nodes, num_ranks)
+            return cls._rebalance_preserving_zero_load(weight, num_replicas, old_global_expert_indices, rebalance)
+
+    else:
+        # vLLM main replaced the release classmethod with a stats-based instance method.
+        def rebalance_experts(  # type: ignore[misc]
+            self,
+            stats: EplbStats,
+            old_global_expert_indices: torch.Tensor | None = None,
+        ) -> torch.Tensor:
+            return self._rebalance_preserving_zero_load(
+                stats.global_expert_load_window,
+                stats.num_replicas,
+                old_global_expert_indices,
+                partial(super().rebalance_experts, stats),
+            )
+
+    @staticmethod
+    def _rebalance_preserving_zero_load(
         weight: torch.Tensor,
         num_replicas: int,
-        num_groups: int,
-        num_nodes: int,
-        num_ranks: int,
-        old_global_expert_indices: torch.Tensor | None = None,
+        old_global_expert_indices: torch.Tensor | None,
+        rebalance: Callable[[torch.Tensor | None], torch.Tensor],
     ) -> torch.Tensor:
         old_cpu = None
         zero_layers = None
@@ -38,14 +74,7 @@ class AscendDefaultEplbPolicy(DefaultEplbPolicy):
             else:
                 old_global_expert_indices = None
 
-        new_indices = super().rebalance_experts(
-            weight,
-            num_replicas,
-            num_groups,
-            num_nodes,
-            num_ranks,
-            old_global_expert_indices,
-        )
+        new_indices = rebalance(old_global_expert_indices)
         if old_cpu is not None and zero_layers is not None and bool(zero_layers.any()):
             new_indices[zero_layers] = old_cpu[zero_layers]
         return new_indices

@@ -16,10 +16,14 @@ from vllm_ascend.distributed.eplb.eplb_state import AscendEplbState
 from vllm_ascend.distributed.eplb.policy import PreparedLoadStats
 from vllm_ascend.distributed.eplb.policy.factory import AscendDefaultEplbPolicy, create_eplb_policy
 from vllm_ascend.distributed.eplb.policy.stair import StairEplbPolicy
+from vllm_ascend.utils import vllm_version_is
 from vllm_ascend.worker.v2.eplb import (
     AscendEPLBController,
     is_eplb_load_collection_phase_matched,
 )
+
+if not vllm_version_is("0.34.0"):
+    from vllm.distributed.eplb.policy import EplbStats
 
 
 class TestEplbLoadCollectionPhase(unittest.TestCase):
@@ -289,33 +293,33 @@ def test_window_without_a_complete_slot_does_not_rearrange(monkeypatch, policy_f
     assert _rearranged(state.policy, state, upstream_rearrange, publish) is None
 
 
+def _rebalance_default_policy(weight, old_map):
+    policy = create_eplb_policy("default", StairConfig())
+    if vllm_version_is("0.34.0"):
+        return policy.rebalance_experts(
+            weight,
+            num_replicas=6,
+            num_groups=2,
+            num_nodes=1,
+            num_ranks=2,
+            old_global_expert_indices=old_map,
+        )
+    stats = EplbStats(weight, num_replicas=6, num_groups=2, num_nodes=1, num_gpus=2)
+    return policy.rebalance_experts(stats, old_global_expert_indices=old_map)
+
+
 def test_default_policy_preserves_placement_on_zero_load_layers():
     # Upstream DefaultEplbPolicy piles every redundant replica onto expert 0
     # when a layer's load is all zeros; AscendDefaultEplbPolicy keeps the
     # current placement on CPU without requiring a device-window reduction.
-    policy = create_eplb_policy("default", StairConfig())
     old_map = torch.tensor([[0, 1, 2, 3, 2, 3], [0, 1, 2, 3, 1, 2]], dtype=torch.int32)
 
-    all_zero = policy.rebalance_experts(
-        torch.zeros((2, 4), dtype=torch.int64),
-        num_replicas=6,
-        num_groups=2,
-        num_nodes=1,
-        num_ranks=2,
-        old_global_expert_indices=old_map,
-    )
+    all_zero = _rebalance_default_policy(torch.zeros((2, 4), dtype=torch.int64), old_map)
     assert all_zero.device.type == "cpu"
     torch.testing.assert_close(all_zero, old_map.to(torch.long))
 
     mixed_weight = torch.tensor([[0, 0, 0, 0], [100, 1, 1, 1]], dtype=torch.int64)
-    mixed = policy.rebalance_experts(
-        mixed_weight,
-        num_replicas=6,
-        num_groups=2,
-        num_nodes=1,
-        num_ranks=2,
-        old_global_expert_indices=old_map,
-    )
+    mixed = _rebalance_default_policy(mixed_weight, old_map)
     torch.testing.assert_close(mixed[0], old_map[0].to(torch.long))
     assert int((mixed[1] == 0).sum()) > 1
 
@@ -327,17 +331,9 @@ def test_default_policy_rebalances_when_the_old_map_does_not_fit(broken_old_map)
     # Elastic EP scaling hands over a table of the new width or with -1 in
     # freshly added slots; such a table must not be preserved for zero-load
     # layers, or the active slots would hold stale or unset experts.
-    policy = create_eplb_policy("default", StairConfig())
     weight = torch.tensor([[0, 0, 0, 0], [100, 1, 1, 1]], dtype=torch.int64)
 
-    result = policy.rebalance_experts(
-        weight,
-        num_replicas=6,
-        num_groups=2,
-        num_nodes=1,
-        num_ranks=2,
-        old_global_expert_indices=broken_old_map,
-    )
+    result = _rebalance_default_policy(weight, broken_old_map)
 
     assert result.shape == (2, 6)
     # Layer 0 had zero load but gets a fresh rebalance, not the broken map:
