@@ -220,9 +220,11 @@ class AscendMLAAttentionSpec(MLAAttentionSpec):
     is_draft: bool = field(default=False, compare=False)
     non_causal_multi_token_decode: bool = False
 
-    # Per-rank query heads used by FlashMLA layout selection. Auxiliary MLA
-    # caches without query heads use the one-latent-head cache contract.
-    num_heads: int = 1
+    # Query-head metadata must not shadow upstream num_heads, which describes
+    # physical cache heads (1 for MLA) and drives layout stride calculation.
+    num_query_heads: int = 1
+    kv_lora_rank: int | None = None
+    qk_rope_head_dim: int | None = None
     scale_dim: int = 0
     scale_dtype: torch.dtype = torch.int8
     # Sparse C8 changes the main cache into one packed byte tensor. Keep that
@@ -291,7 +293,9 @@ class AscendMLAAttentionSpec(MLAAttentionSpec):
         ascend_layouts = {
             (
                 spec.scale_dim,
-                spec.num_heads,
+                spec.num_query_heads,
+                spec.kv_lora_rank,
+                spec.qk_rope_head_dim,
                 spec.scale_dtype,
                 spec.cache_sparse_sfa_c8,
                 spec.cache_sparse_sfa_turboquant,
@@ -320,7 +324,9 @@ class AscendMLAAttentionSpec(MLAAttentionSpec):
         return replace(
             merged,
             scale_dim=first_spec.scale_dim,
-            num_heads=first_spec.num_heads,
+            num_query_heads=first_spec.num_query_heads,
+            kv_lora_rank=first_spec.kv_lora_rank,
+            qk_rope_head_dim=first_spec.qk_rope_head_dim,
             scale_dtype=first_spec.scale_dtype,
             alignment=first_spec.alignment,
             cache_sparse_sfa_c8=first_spec.cache_sparse_sfa_c8,
